@@ -2,6 +2,9 @@ package id.seria.jobs.service;
 
 import id.seria.core.utils.MathExpression;
 import id.seria.jobs.model.Job;
+import id.seria.jobs.model.JobOrder;
+import id.seria.jobs.model.reward.JobXPReward;
+import id.seria.jobs.model.reward.Reward;
 import id.seria.jobs.service.ProgressionService.Kind;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -10,7 +13,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -120,6 +125,67 @@ class ProgressionServiceTest {
         ProgressionService s = service("other: 1\n", job("farmer", null, null, null));
         assertEquals(1000, s.compute(Kind.INCOME, "farmer", 1000, 50, 1, 1.0), 0.0001);
         assertEquals(1500, s.compute(Kind.INCOME, "farmer", 1000, 50, 1, 1.5), 0.0001);
+    }
+
+    private static JobOrder order(String id, int xp) {
+        List<Reward> rewards = List.of(new JobXPReward(xp));
+        return new JobOrder(id, "farmer", id, List.of(), "VANILLA", Material.WHEAT, null, false,
+                null, null, null, 10, rewards);
+    }
+
+    private static Job jobWithOrders(String id, String exp, int... xps) {
+        Map<String, JobOrder> pool = new LinkedHashMap<>();
+        for (int i = 0; i < xps.length; i++) pool.put("o" + i, order("o" + i, xps[i]));
+        return new Job(id, id, Material.STONE, List.of(), 100, 100, 1.25, null, null, null, exp,
+                3, pool, Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    private long severeCount() {
+        return logs.stream().filter(r -> r.getLevel().intValue() >= java.util.logging.Level.SEVERE.intValue()).count();
+    }
+
+    @Test
+    void requiredXpVariableMatchesJobCurve() throws Exception {
+        Job j = job("farmer", null, null, "requiredxp");
+        ProgressionService s = service(GLOBAL, j);
+        for (int level : new int[]{1, 2, 10}) {
+            assertEquals(j.getRequiredXp(level), s.compute(Kind.EXPERIENCE, "farmer", 50, level, 1, 1.0), 0.0001, "level " + level);
+        }
+        assertEquals(100, s.compute(Kind.EXPERIENCE, "farmer", 50, 1, 1, 1.0), 0.0001);
+        assertEquals(125, s.compute(Kind.EXPERIENCE, "farmer", 50, 2, 1, 1.0), 0.0001);
+    }
+
+    @Test
+    void gddFormulaWithAverageOfOrderPool() throws Exception {
+        String f = "ceil(requiredxp / (4 + 0.09 * joblevel) * baseexperience / avgbaseexperience)";
+        // pool: 100 dan 300 -> rata-rata 200
+        ProgressionService s = service(GLOBAL, jobWithOrders("farmer", f, 100, 300));
+        // level 1: required 100; 100 / 4.09 * 300 / 200 = 36.675... -> ceil 37
+        assertEquals(37, s.compute(Kind.EXPERIENCE, "farmer", 300, 1, 1, 1.0), 0.0001);
+        // level 10: required round(100*1.25^9)=745; 745 / 4.9 * 100 / 200 = 76.02... -> ceil 77
+        assertEquals(77, s.compute(Kind.EXPERIENCE, "farmer", 100, 10, 1, 1.0), 0.0001);
+        assertEquals(0, severeCount());
+    }
+
+    @Test
+    void avgBaseExperienceFallsBackToOneWhenPoolEmpty() throws Exception {
+        ProgressionService s = service(GLOBAL, jobWithOrders("farmer", "avgbaseexperience * 10"));
+        assertEquals(10, s.compute(Kind.EXPERIENCE, "farmer", 50, 1, 1, 1.0), 0.0001);
+        assertEquals(1, logs.stream().filter(r -> r.getLevel() == java.util.logging.Level.WARNING).count());
+    }
+
+    @Test
+    void newVariablesPassValidation() throws Exception {
+        service(GLOBAL, jobWithOrders("farmer", "requiredxp / avgbaseexperience * baseexperience", 100));
+        assertEquals(0, severeCount());
+    }
+
+    @Test
+    void clampToIntCapsAtIntMaxAndStaysNonNegative() {
+        assertEquals(Integer.MAX_VALUE, ProgressionService.clampToInt(3_000_000_000.0));
+        assertEquals(Integer.MAX_VALUE, ProgressionService.clampToInt(Integer.MAX_VALUE + 1.0));
+        assertEquals(1234, ProgressionService.clampToInt(1233.6));
+        assertEquals(0, ProgressionService.clampToInt(0));
     }
 
     @Test

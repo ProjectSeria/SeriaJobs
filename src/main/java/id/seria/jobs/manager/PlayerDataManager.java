@@ -552,8 +552,8 @@ public class PlayerDataManager {
         }
 
         int currentLevel = oldLevel;
-        int currentXp = profile.getJobXp(jobId) + amount;
-        int requiredXp = job.getRequiredXp(currentLevel);
+        long currentXp = (long) profile.getJobXp(jobId) + amount;
+        long requiredXp = job.getRequiredXp(currentLevel);
 
         boolean leveledUp = false;
         while (currentXp >= requiredXp && currentLevel < job.getMaxLevel()) {
@@ -574,7 +574,7 @@ public class PlayerDataManager {
         }
 
         profile.setJobLevel(jobId, currentLevel);
-        profile.setJobXp(jobId, currentXp);
+        profile.setJobXp(jobId, (int) Math.min(currentXp, Integer.MAX_VALUE));
         saveProfileAsync(profile);
 
         if (leveledUp) {

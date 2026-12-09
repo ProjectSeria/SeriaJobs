@@ -173,7 +173,8 @@ reputation:
   #
   # Pengaturan per tier:
   # - required: Jumlah reputasi minimum yang dibutuhkan
-  # - reward-multiplier: Pengali hadiah (uang Vault, ExcellentEconomy, Job XP, AuraSkills XP, Items)
+  # - reward-multiplier: Pengali hadiah. Dipakai untuk Gins order dan reward non-VAULT/non-JOB_XP
+  #   (ExcellentEconomy, AuraSkills XP, Items). Job XP order TIDAK dikali tier (lihat rumus progresi di bawah).
   # - order-multiplier: Pengali jumlah kebutuhan barang setoran pesanan pasar
   # - slots: Kapasitas slot pesanan pasar yang terbuka (opsional, contoh: 4)
   # - display-name: Nama tingkatan reputasi untuk placeholder & menu (opsional)
@@ -331,7 +332,11 @@ events:
 # ==============================================================
 # Prioritas: key di jobs/<job>.yml > key global ini > nilai base apa adanya.
 # Variabel : joblevel, baseincome (VAULT), baseexperience (JOB_XP),
-#            basepoints (reputasi order), numjobs (jumlah job aktif pemain).
+#            basepoints (reputasi order), numjobs (jumlah job aktif pemain),
+#            requiredxp (EXP untuk naik dari level pemain saat ini, kurva level job),
+#            avgbaseexperience (rata-rata amount JOB_XP semua order di job itu; 1 bila kosong).
+# Contoh rumus GDD (EXP order):
+#   experience-progression-equation: "ceil(requiredxp / (4 + 0.09 * joblevel) * baseexperience / avgbaseexperience)"
 # Urutan   : base -> rumus -> (Gins saja) x reward-multiplier tier -> pembulatan -> minimal 0.
 # Tampilan : placeholder {gins}, {xp}, {reputation} di display-rewards / lore kartu order.
 progression:

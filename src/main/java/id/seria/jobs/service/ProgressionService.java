@@ -32,7 +32,9 @@ import java.util.logging.Logger;
  *
  * <p>Prioritas rumus: key di file job ({@code jobs/<job>.yml}) > key global {@code progression} di
  * {@code config.yml} > nilai base apa adanya. Variabel rumus: {@code joblevel}, {@code baseincome},
- * {@code baseexperience}, {@code basepoints}, {@code numjobs}.
+ * {@code baseexperience}, {@code basepoints}, {@code numjobs}, {@code requiredxp} (EXP untuk naik dari
+ * level pemain saat ini, {@link Job#getRequiredXp(int)}) dan {@code avgbaseexperience} (rata-rata amount
+ * JOB_XP semua order di job itu; 1 bila tidak ada order ber-JOB_XP).
  *
  * <p>Urutan hitung: base -> rumus -> (hanya Gins) x multiplier tier reputasi -> pembulatan -> minimal 0.
  * Evaluasi memakai {@link MathExpression} milik SeriaCore. Rumus divalidasi satu kali saat load; rumus
@@ -90,6 +92,10 @@ public class ProgressionService {
     private final Map<String, Map<Kind, String>> formulas = new HashMap<>();
     private final Map<Kind, Rounding> rounding = new EnumMap<>(Kind.class);
     private final Set<String> warned = new HashSet<>();
+    /** Job per id (lowercase), untuk variabel requiredxp. */
+    private final Map<String, Job> jobsById = new HashMap<>();
+    /** Rata-rata JOB_XP order per job id (lowercase), untuk variabel avgbaseexperience. */
+    private final Map<String, Double> avgBaseExperience = new HashMap<>();
 
     public ProgressionService(@NotNull SeriaJobs plugin) {
         this(plugin, plugin.getLogger(), MathExpression::evaluate);
@@ -113,6 +119,8 @@ public class ProgressionService {
         formulas.clear();
         rounding.clear();
         warned.clear();
+        jobsById.clear();
+        avgBaseExperience.clear();
 
         rounding.put(Kind.INCOME, readRounding(global, Kind.INCOME, new Rounding(RoundMode.NONE, 1)));
         rounding.put(Kind.EXPERIENCE, readRounding(global, Kind.EXPERIENCE, new Rounding(RoundMode.ROUND, 1)));
@@ -141,7 +149,31 @@ public class ProgressionService {
                     perJob.put(kind, formula);
                 }
             }
-            formulas.put(job.getId().toLowerCase(Locale.ROOT), perJob);
+            String key = job.getId().toLowerCase(Locale.ROOT);
+            formulas.put(key, perJob);
+            jobsById.put(key, job);
+
+            double total = 0;
+            int counted = 0;
+            for (JobOrder order : job.getOrdersPool().values()) {
+                long sum = 0;
+                for (Reward reward : order.getRewards()) {
+                    if (reward instanceof JobXPReward xp) sum += xp.getXp();
+                }
+                if (sum > 0) {
+                    total += sum;
+                    counted++;
+                }
+            }
+            if (counted > 0) {
+                avgBaseExperience.put(key, total / counted);
+            } else {
+                avgBaseExperience.put(key, 1.0);
+                boolean used = perJob.values().stream().anyMatch(f -> f.contains("avgbaseexperience"));
+                if (used) {
+                    logger.warning("[Progression] Job '" + job.getId() + "' memakai avgbaseexperience tetapi tidak ada order ber-JOB_XP; memakai 1.");
+                }
+            }
         }
     }
 
@@ -165,7 +197,7 @@ public class ProgressionService {
     /** Uji rumus sekali dengan nilai contoh; false (dan log error) bila syntax salah atau variabel tidak dikenal. */
     private boolean validate(String formula, Kind kind, String source) {
         try {
-            double v = evaluator.applyAsDouble(substitute(formula, kind, 1000, 1, 1));
+            double v = evaluator.applyAsDouble(substitute(formula, kind, 1000, 1, 1, 1000, 1000));
             if (Double.isNaN(v) || Double.isInfinite(v)) {
                 throw new IllegalArgumentException("hasil uji NaN/Infinity");
             }
@@ -189,7 +221,15 @@ public class ProgressionService {
         String formula = jobId == null ? null : formulas.getOrDefault(jobId.toLowerCase(Locale.ROOT), Map.of()).get(kind);
         if (formula != null) {
             try {
-                value = evaluator.applyAsDouble(substitute(formula, kind, base, Math.max(1, jobLevel), Math.max(1, numJobs)));
+                int level = Math.max(1, jobLevel);
+                String lowerId = jobId.toLowerCase(Locale.ROOT);
+                double requiredXp = 0;
+                if (formula.contains("requiredxp")) {
+                    Job job = jobsById.get(lowerId);
+                    requiredXp = job != null ? job.getRequiredXp(level) : 0;
+                }
+                double avg = avgBaseExperience.getOrDefault(lowerId, 1.0);
+                value = evaluator.applyAsDouble(substitute(formula, kind, base, level, Math.max(1, numJobs), requiredXp, avg));
             } catch (RuntimeException e) {
                 warnOnce(kind, jobId, "gagal evaluasi: " + e.getMessage());
                 value = base;
@@ -212,10 +252,14 @@ public class ProgressionService {
         }
     }
 
-    private static String substitute(String formula, Kind kind, double base, int jobLevel, int numJobs) {
+    private static String substitute(String formula, Kind kind, double base, int jobLevel, int numJobs,
+                                     double requiredXp, double avgBaseExperience) {
+        // avgbaseexperience harus diganti sebelum baseexperience (nama itu ada di dalamnya)
         return formula
                 .replace("joblevel", "(" + jobLevel + ")")
                 .replace("numjobs", "(" + numJobs + ")")
+                .replace("requiredxp", "(" + BigDecimal.valueOf(requiredXp).toPlainString() + ")")
+                .replace("avgbaseexperience", "(" + BigDecimal.valueOf(avgBaseExperience).toPlainString() + ")")
                 .replace(kind.baseVariable, "(" + BigDecimal.valueOf(base).toPlainString() + ")");
     }
 
@@ -243,11 +287,16 @@ public class ProgressionService {
     }
 
     public int experience(@NotNull Player player, @NotNull Job job, double baseExperience) {
-        return (int) Math.round(compute(Kind.EXPERIENCE, job.getId(), baseExperience, jobLevelOf(player, job), numJobsOf(player), 1.0));
+        return clampToInt(compute(Kind.EXPERIENCE, job.getId(), baseExperience, jobLevelOf(player, job), numJobsOf(player), 1.0));
     }
 
     public int points(@NotNull Player player, @NotNull Job job, double basePoints) {
-        return (int) Math.round(compute(Kind.POINTS, job.getId(), basePoints, jobLevelOf(player, job), numJobsOf(player), 1.0));
+        return clampToInt(compute(Kind.POINTS, job.getId(), basePoints, jobLevelOf(player, job), numJobsOf(player), 1.0));
+    }
+
+    /** Bulatkan lalu batasi ke {@link Integer#MAX_VALUE} supaya cast ke int tidak berputar negatif. */
+    static int clampToInt(double value) {
+        return (int) Math.min(Math.round(value), Integer.MAX_VALUE);
     }
 
     // ---------------------------------------------------------- order claim
